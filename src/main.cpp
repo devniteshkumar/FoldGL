@@ -1,6 +1,8 @@
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
+#include <string>
+#include <sstream>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "renderer/shader.hpp"
@@ -11,6 +13,7 @@
 #include <iostream>
 #include "utils/fileio.hpp"
 #include "physics/unfold.hpp"
+#include "utils/stb_image.h"
 
 // Mouse state
 float lastX = 400.0f;
@@ -141,6 +144,18 @@ void framebuffer_size_callback(GLFWwindow *window, int width, int height)
     glViewport(0, 0, width, height);
 }
 
+// Window / UI state
+bool mouseCaptured = false;
+bool isFullscreen = false;
+int wined_x = 100, wined_y = 100, wined_w = 1280, wined_h = 800;
+bool fullscreenKeyPrev = false;
+bool captureKeyPrev = false;
+bool helpKeyPrev = false;
+
+// FPS title state
+int frameCount = 0;
+double fpsLastTime = 0.0;
+
 // Unfolding control flag
 bool unfoldingActive = false;
 bool unfoldKeyPrev = false;
@@ -193,25 +208,44 @@ int main(int argc, char **argv)
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    // Enable MSAA and make the window resizable by default
+    glfwWindowHint(GLFW_SAMPLES, 4);
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+    // Default windowed size (centered on primary monitor)
     const GLFWvidmode *mode = glfwGetVideoMode(glfwGetPrimaryMonitor());
-    GLFWwindow *window = glfwCreateWindow(mode->width, mode->height, "3D Mesh Renderer", glfwGetPrimaryMonitor(), NULL);
+    int winW = wined_w;
+    int winH = wined_h;
+    GLFWwindow *window = glfwCreateWindow(winW, winH, "FoldGL - 3D Mesh Renderer", NULL, NULL);
     if (!window)
     {
         std::cerr << "Failed to create GLFW window" << std::endl;
         glfwTerminate();
         return -1;
     }
+    // Center the window on primary monitor
+    int monX, monY;
+    glfwGetMonitorPos(glfwGetPrimaryMonitor(), &monX, &monY);
+    int monW = mode->width;
+    int monH = mode->height;
+    int posX = monX + (monW - winW) / 2;
+    int posY = monY + (monH - winH) / 2;
+    glfwSetWindowPos(window, posX, posY);
+
     glfwMakeContextCurrent(window);
     glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
 
-    // Set mouse callback
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    // Default: do not capture mouse immediately (toggle with 'G')
+    mouseCaptured = false;
+    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
         std::cerr << "Failed to initialize GLAD" << std::endl;
         return -1;
     }
+
+    // Enable MSAA
+    glEnable(GL_MULTISAMPLE);
 
     glEnable(GL_DEPTH_TEST);
 
@@ -308,6 +342,7 @@ int main(int argc, char **argv)
     glfwSetScrollCallback(window, scroll_callback);
 
     float lastFrame = 0.0f;
+    fpsLastTime = glfwGetTime();
 
     while (!glfwWindowShouldClose(window))
     {
@@ -316,6 +351,55 @@ int main(int argc, char **argv)
         lastFrame = currentFrame;
 
         processInput(window, camera, deltaTime);
+
+        // Toggle fullscreen on F11 (edge-triggered)
+        bool fullscreenKey = glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS;
+        if (fullscreenKey && !fullscreenKeyPrev) {
+            GLFWmonitor* monitor = isFullscreen ? NULL : glfwGetPrimaryMonitor();
+            if (!isFullscreen) {
+                // save windowed position/size
+                glfwGetWindowPos(window, &wined_x, &wined_y);
+                glfwGetWindowSize(window, &wined_w, &wined_h);
+                const GLFWvidmode* vm = glfwGetVideoMode(glfwGetPrimaryMonitor());
+                glfwSetWindowMonitor(window, glfwGetPrimaryMonitor(), 0, 0, vm->width, vm->height, vm->refreshRate);
+            } else {
+                // restore
+                glfwSetWindowMonitor(window, NULL, wined_x, wined_y, wined_w, wined_h, 0);
+            }
+            isFullscreen = !isFullscreen;
+        }
+        fullscreenKeyPrev = fullscreenKey;
+
+        // Toggle mouse capture with G (edge-triggered)
+        bool captureKey = glfwGetKey(window, GLFW_KEY_G) == GLFW_PRESS;
+        if (captureKey && !captureKeyPrev) {
+            mouseCaptured = !mouseCaptured;
+            glfwSetInputMode(window, GLFW_CURSOR, mouseCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+            // ensure we reset mouse tracking when enabling capture
+            firstMouse = true;
+        }
+        captureKeyPrev = captureKey;
+
+        // Toggle help printing with H
+        bool helpKey = glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
+        if (helpKey && !helpKeyPrev) {
+            std::cout << "Controls:\n  WASDQE - Move camera\n  Mouse - Look (when captured)\n  Scroll - Zoom\n  G - Toggle mouse capture\n  F11 - Toggle fullscreen\n  U - Toggle unfolding\n  H - Toggle this help\n";
+        }
+        helpKeyPrev = helpKey;
+
+        // Update FPS in window title once per second
+        frameCount++;
+        double now = glfwGetTime();
+        if (now - fpsLastTime >= 1.0) {
+            double fps = (double)frameCount / (now - fpsLastTime);
+            frameCount = 0;
+            fpsLastTime = now;
+            std::ostringstream title;
+            title << "FoldGL - " << (int)std::round(fps) << " FPS";
+            if (mouseCaptured) title << " - Mouse Captured";
+            if (isFullscreen) title << " - Fullscreen";
+            glfwSetWindowTitle(window, title.str().c_str());
+        }
 
 
         // Physics: only unfold if active
