@@ -27,6 +27,7 @@ set(SOURCES
     src/utils/fileio.cpp
     src/renderer/mesh.cpp
     src/renderer/camera.cpp
+    src/renderer/protein_visualizer.cpp
     src/pdb/atom.cpp
     src/pdb/chain.cpp
     src/pdb/common.cpp

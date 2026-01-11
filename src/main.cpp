@@ -8,6 +8,7 @@
 #include "renderer/shader.hpp"
 #include "renderer/mesh.hpp"
 #include "renderer/camera.hpp"
+#include "renderer/protein_visualizer.hpp"
 #include "pdb/model.hpp"
 #include <vector>
 #include <iostream>
@@ -160,6 +161,15 @@ double fpsLastTime = 0.0;
 bool unfoldingActive = false;
 bool unfoldKeyPrev = false;
 
+// Visualization mode state
+VisualizationMode currentMode = VisualizationMode::CARTOON;
+bool mode1KeyPrev = false;
+bool mode2KeyPrev = false;
+bool mode3KeyPrev = false;
+bool mode4KeyPrev = false;
+bool mode5KeyPrev = false;
+bool modeChanged = true; // Flag to trigger mesh regeneration
+
 void processInput(GLFWwindow *window, Camera &camera, float deltaTime)
 {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
@@ -183,6 +193,42 @@ void processInput(GLFWwindow *window, Camera &camera, float deltaTime)
         unfoldingActive = !unfoldingActive;
     }
     unfoldKeyPrev = unfoldKey;
+    
+    // Visualization mode switching
+    bool mode1Key = glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS;
+    if (mode1Key && !mode1KeyPrev) {
+        currentMode = VisualizationMode::CARTOON;
+        modeChanged = true;
+    }
+    mode1KeyPrev = mode1Key;
+    
+    bool mode2Key = glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS;
+    if (mode2Key && !mode2KeyPrev) {
+        currentMode = VisualizationMode::BALL_AND_STICK;
+        modeChanged = true;
+    }
+    mode2KeyPrev = mode2Key;
+    
+    bool mode3Key = glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS;
+    if (mode3Key && !mode3KeyPrev) {
+        currentMode = VisualizationMode::SPACE_FILLING;
+        modeChanged = true;
+    }
+    mode3KeyPrev = mode3Key;
+    
+    bool mode4Key = glfwGetKey(window, GLFW_KEY_4) == GLFW_PRESS;
+    if (mode4Key && !mode4KeyPrev) {
+        currentMode = VisualizationMode::BACKBONE;
+        modeChanged = true;
+    }
+    mode4KeyPrev = mode4Key;
+    
+    bool mode5Key = glfwGetKey(window, GLFW_KEY_5) == GLFW_PRESS;
+    if (mode5Key && !mode5KeyPrev) {
+        currentMode = VisualizationMode::WIREFRAME;
+        modeChanged = true;
+    }
+    mode5KeyPrev = mode5Key;
 }
 
 void setShaderUniforms(Shader &shader, Camera &camera, glm::vec3 lightPos)
@@ -276,8 +322,9 @@ int main(int argc, char **argv)
     // Build unfolding simulation on CA trace
     UnfoldSim sim(*model);
 
-    // Initial mesh from CA positions
-    std::vector<Mesh> cube = modelToMesh(*model);
+    // Initial mesh from CA positions using ProteinVisualizer
+    std::vector<glm::vec3> ca_positions = getCAPositions(*model);
+    std::vector<Mesh> cube = ProteinVisualizer::generateMeshes(*model, currentMode, ca_positions);
 
     // Assign a distinct color to each mesh
     std::vector<glm::vec3> meshColors;
@@ -383,7 +430,19 @@ int main(int argc, char **argv)
         // Toggle help printing with H
         bool helpKey = glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
         if (helpKey && !helpKeyPrev) {
-            std::cout << "Controls:\n  WASDQE - Move camera\n  Mouse - Look (when captured)\n  Scroll - Zoom\n  G - Toggle mouse capture\n  F11 - Toggle fullscreen\n  U - Toggle unfolding\n  H - Toggle this help\n";
+            std::cout << "Controls:\n"
+                      << "  WASDQE - Move camera\n"
+                      << "  Mouse - Look (when captured)\n"
+                      << "  Scroll - Zoom\n"
+                      << "  G - Toggle mouse capture\n"
+                      << "  F11 - Toggle fullscreen\n"
+                      << "  U - Toggle unfolding\n"
+                      << "  1 - Cartoon mode\n"
+                      << "  2 - Ball and Stick mode\n"
+                      << "  3 - Space Filling mode\n"
+                      << "  4 - Backbone mode\n"
+                      << "  5 - Wireframe mode\n"
+                      << "  H - Toggle this help\n";
         }
         helpKeyPrev = helpKey;
 
@@ -398,6 +457,26 @@ int main(int argc, char **argv)
             title << "FoldGL - " << (int)std::round(fps) << " FPS";
             if (mouseCaptured) title << " - Mouse Captured";
             if (isFullscreen) title << " - Fullscreen";
+            
+            // Add current mode to title
+            switch (currentMode) {
+                case VisualizationMode::CARTOON:
+                    title << " - Cartoon";
+                    break;
+                case VisualizationMode::BALL_AND_STICK:
+                    title << " - Ball & Stick";
+                    break;
+                case VisualizationMode::SPACE_FILLING:
+                    title << " - Space Filling";
+                    break;
+                case VisualizationMode::BACKBONE:
+                    title << " - Backbone";
+                    break;
+                case VisualizationMode::WIREFRAME:
+                    title << " - Wireframe";
+                    break;
+            }
+            
             glfwSetWindowTitle(window, title.str().c_str());
         }
 
@@ -408,10 +487,53 @@ int main(int argc, char **argv)
             sim.step(deltaTime);
         }
 
-        // Update mesh vertices from current CA positions
-        std::vector<glm::vec3> ca_positions = sim.getCAPositions();
-        std::vector<Vertex> vertices = generateTubeVertices(ca_positions, 12, 1.0f, 4.5f);
-        for (auto& m : cube) m.UpdateVertices(vertices);
+        // Regenerate meshes if mode changed
+        if (modeChanged) {
+            ca_positions = getCAPositions(*model);
+            cube = ProteinVisualizer::generateMeshes(*model, currentMode, ca_positions);
+            
+            // Regenerate colors for new number of meshes
+            meshColors.clear();
+            meshColors.reserve(cube.size());
+            for (size_t i = 0; i < cube.size(); ++i) {
+                // For atom-based modes, use element colors
+                if (currentMode == VisualizationMode::BALL_AND_STICK || 
+                    currentMode == VisualizationMode::SPACE_FILLING) {
+                    if (i < model->atoms.size()) {
+                        meshColors.push_back(ProteinVisualizer::getElementColor(model->atoms[i]->element));
+                    } else {
+                        // For bonds in ball-and-stick mode
+                        meshColors.push_back(glm::vec3(0.6f, 0.6f, 0.6f));
+                    }
+                } else {
+                    // For cartoon/backbone/wireframe, use chain colors
+                    float hue = static_cast<float>(i) / std::max(1.0f, (float)cube.size());
+                    float r = 0.5f + 0.5f * sinf(6.283f * (hue + 0.0f));
+                    float g = 0.5f + 0.5f * sinf(6.283f * (hue + 0.33f));
+                    float b = 0.5f + 0.5f * sinf(6.283f * (hue + 0.67f));
+                    r = powf(r, 1.2f);
+                    g = powf(g, 1.2f);
+                    b = powf(b, 1.2f);
+                    glm::vec3 color(r, g, b);
+                    color = glm::mix(color, glm::vec3(0.7f), 0.15f);
+                    meshColors.push_back(color);
+                }
+            }
+            
+            modeChanged = false;
+        }
+
+        // Update mesh vertices for dynamic modes (cartoon, backbone)
+        if ((currentMode == VisualizationMode::CARTOON || 
+             currentMode == VisualizationMode::BACKBONE) && unfoldingActive) {
+            ca_positions = sim.getCAPositions();
+            std::vector<Mesh> updatedMeshes = ProteinVisualizer::generateMeshes(
+                *model, currentMode, ca_positions);
+            if (!updatedMeshes.empty() && !cube.empty()) {
+                std::vector<Vertex> vertices = updatedMeshes[0].vertices;
+                for (auto& m : cube) m.UpdateVertices(vertices);
+            }
+        }
 
 
     // Modern dark blue background
@@ -422,11 +544,26 @@ int main(int argc, char **argv)
         meshShader.use();
         setShaderUniforms(meshShader, camera, lightPos);
 
+        // Enable wireframe rendering for wireframe mode
+        if (currentMode == VisualizationMode::WIREFRAME) {
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+            glLineWidth(2.0f);
+        } else {
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        }
+
         for (size_t i = 0; i < cube.size(); ++i)
         {
-            meshShader.setVec3("objectColor", meshColors[i]);
+            if (i < meshColors.size()) {
+                meshShader.setVec3("objectColor", meshColors[i]);
+            } else {
+                meshShader.setVec3("objectColor", glm::vec3(0.7f, 0.7f, 0.7f));
+            }
             cube[i].Draw();
         }
+        
+        // Reset to fill mode
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
